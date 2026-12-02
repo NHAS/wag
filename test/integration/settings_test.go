@@ -1,6 +1,27 @@
 package integration
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
+
+func TestLoginSettingsFromConfigFile(t *testing.T) {
+	loginSettings, err := ctrl.GetLoginSettings()
+	if err != nil {
+		t.Fatal("should be able to get login settings: ", err)
+	}
+
+	oidc := loginSettings.OidcDetails
+	if oidc.IssuerURL != "https://idp.example.com" || oidc.ClientID != "wag" || oidc.ClientSecret != "secret" ||
+		oidc.GroupsClaimName != "groups" || oidc.DeviceUsernameClaim != "name" ||
+		!reflect.DeepEqual(oidc.Scopes, []string{"openid", "groups"}) {
+		t.Fatalf("oidc settings from the config file were not stored in a readable form: %+v", oidc)
+	}
+
+	if loginSettings.PamDetails.ServiceName != "wag" {
+		t.Fatalf("pam service from the config file was not stored in a readable form: %q", loginSettings.PamDetails.ServiceName)
+	}
+}
 
 func TestLoginSettings(t *testing.T) {
 	loginSettings, err := ctrl.GetLoginSettings()
