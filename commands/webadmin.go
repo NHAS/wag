@@ -72,7 +72,7 @@ func (g *webadmin) Check() error {
 
 		b, err := os.ReadFile(g.passwordFile)
 		if err != nil {
-			return err
+			return errors.New("could not read password file: " + err.Error())
 		}
 		g.password = strings.TrimRight(string(b), "\r\n")
 	}
