@@ -18,7 +18,21 @@
             "Issuer": "vpn.test",
             "Methods": [
                 "totp"
-            ]
+            ],
+            "OIDC": {
+                "IssuerURL": "https://idp.example.com",
+                "ClientID": "wag",
+                "ClientSecret": "secret",
+                "GroupsClaimName": "groups",
+                "DeviceUsernameClaim": "name",
+                "Scopes": [
+                    "openid",
+                    "groups"
+                ]
+            },
+            "PAM": {
+                "ServiceName": "wag"
+            }
         },
         "Management": {
             "Enabled": true,
