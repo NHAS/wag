@@ -79,7 +79,7 @@ func (d *database) ValidateChallenge(username, address, challenge string) error 
 		return errors.New("invalid contents of challenge")
 	}
 
-	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(challenge)) != 0 {
+	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(challenge)) != 1 {
 		return errors.New("device challenge did not match stored challenge")
 	}
 
@@ -88,7 +88,7 @@ func (d *database) ValidateChallenge(username, address, challenge string) error 
 		return errors.New("unable to find device for user (challenge)")
 	}
 
-	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(device.Challenge)) != 0 {
+	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(device.Challenge)) != 1 {
 		return errors.New("device challenge did not match device stored challenge")
 	}
 
