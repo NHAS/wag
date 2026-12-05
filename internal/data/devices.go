@@ -161,10 +161,6 @@ func (d *database) UpdateDeviceConnectionDetails(address string, endpoint *net.U
 
 		device.Endpoint = endpoint
 		device.AssociatedNode = d.GetCurrentNodeID()
-		device.Challenge, err = utils.GenerateRandomHex(32)
-		if err != nil {
-			return "", fmt.Errorf("failed to generate random challenge on device authorisation: %s", err)
-		}
 
 		b, _ := json.Marshal(device)
 
@@ -315,6 +311,7 @@ func (d *database) DeauthenticateDevice(address string) error {
 		}
 
 		device.Authorised = time.Time{}
+		device.Challenge, _ = utils.GenerateRandomHex(32)
 
 		b, _ := json.Marshal(device)
 
