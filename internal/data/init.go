@@ -241,6 +241,23 @@ func Load(joinToken string, testing bool) (db *database, err error) {
 	return db, nil
 }
 
+func oidcFromConfig() OIDC {
+	c := config.Values.Webserver.Tunnel.OIDC
+
+	return OIDC{
+		IssuerURL:           c.IssuerURL,
+		ClientSecret:        c.ClientSecret,
+		ClientID:            c.ClientID,
+		GroupsClaimName:     c.GroupsClaimName,
+		DeviceUsernameClaim: c.DeviceUsernameClaim,
+		Scopes:              c.Scopes,
+	}
+}
+
+func pamFromConfig() PAM {
+	return PAM{ServiceName: config.Values.Webserver.Tunnel.PAM.ServiceName}
+}
+
 func (d *database) GetEventQueue() []GeneralEvent {
 	return d.eventsQueue.ReadAll()
 }
@@ -455,12 +472,12 @@ func (d *database) loadInitialSettings() error {
 		return err
 	}
 
-	err = putIfNotFound(d.etcd, OidcDetailsKey, config.Values.Webserver.Tunnel.OIDC, "oidc settings")
+	err = putIfNotFound(d.etcd, OidcDetailsKey, oidcFromConfig(), "oidc settings")
 	if err != nil {
 		return err
 	}
 
-	err = putIfNotFound(d.etcd, PamDetailsKey, config.Values.Webserver.Tunnel.PAM, "pam settings")
+	err = putIfNotFound(d.etcd, PamDetailsKey, pamFromConfig(), "pam settings")
 	if err != nil {
 		return err
 	}
