@@ -125,7 +125,7 @@ func (t *Wrapper) Read(buffs [][]byte, sizes []int, offset int) (int, error) {
 	for i := range n {
 		p.Decode(buffs[i][offset : offset+sizes[i]])
 
-		if t.fw.Evaluate(p.Src, p.Dst, uint16(p.IPProto)) {
+		if p.IPVersion != 0 && t.fw.Evaluate(p.Src, p.Dst, uint16(p.IPProto)) {
 
 			buffs[placement] = buffs[i]
 			sizes[placement] = sizes[i]
