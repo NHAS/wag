@@ -11,15 +11,15 @@ func TestLoginSettingsFromConfigFile(t *testing.T) {
 		t.Fatal("should be able to get login settings: ", err)
 	}
 
-	oidc := loginSettings.OidcDetails
+	oidc := loginSettings.OIDC
 	if oidc.IssuerURL != "https://idp.example.com" || oidc.ClientID != "wag" || oidc.ClientSecret != "secret" ||
 		oidc.GroupsClaimName != "groups" || oidc.DeviceUsernameClaim != "name" ||
 		!reflect.DeepEqual(oidc.Scopes, []string{"openid", "groups"}) {
 		t.Fatalf("oidc settings from the config file were not stored in a readable form: %+v", oidc)
 	}
 
-	if loginSettings.PamDetails.ServiceName != "wag" {
-		t.Fatalf("pam service from the config file was not stored in a readable form: %q", loginSettings.PamDetails.ServiceName)
+	if loginSettings.PAM.ServiceName != "wag" {
+		t.Fatalf("pam service from the config file was not stored in a readable form: %q", loginSettings.PAM.ServiceName)
 	}
 }
 
