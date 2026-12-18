@@ -44,7 +44,7 @@ func (d *Database) ValidateChallenge(username, address, challenge string) error 
 		return errors.New("invalid contents of challenge")
 	}
 
-	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(challenge)) != 0 {
+	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(challenge)) != 1 {
 		return errors.New("device challenge did not match stored challenge")
 	}
 
@@ -53,7 +53,7 @@ func (d *Database) ValidateChallenge(username, address, challenge string) error 
 		return errors.New("unable to find device for user (challenge)")
 	}
 
-	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(device.Challenge)) != 0 {
+	if subtle.ConstantTimeCompare([]byte(dc.Challenge), []byte(device.Challenge)) != 1 {
 		return errors.New("device challenge did not match device stored challenge")
 	}
 
@@ -110,10 +110,6 @@ func (d *Database) UpdateDeviceConnectionDetails(address string, endpoint *net.U
 
 			device.Endpoint = endpoint
 			device.AssociatedNode = d.GetCurrentNodeID()
-			device.Challenge, err = utils.GenerateRandomHex(32)
-			if err != nil {
-				return device, fmt.Errorf("failed to generate random challenge on device authorisation: %s", err)
-			}
 
 			return device, nil
 		})
@@ -221,6 +217,8 @@ func (d *Database) DeauthenticateDevice(address string) error {
 		Key(ref.Address).
 		Update(context.Background(), d.etcd, false, func(device config.Device) (config.Device, error) {
 			device.Authorised = time.Time{}
+			device.Challenge, _ = utils.GenerateRandomHex(32)
+
 			return device, err
 		})
 	if err != nil {

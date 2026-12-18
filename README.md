@@ -210,7 +210,7 @@ Usage of users:
 ```sh
 Usage of webadmin:
   -add
-        Add web administrator user (requires -password)
+        Add web administrator user (requires -password or -password-file)
   -del
         Delete admin user
   -list
@@ -219,6 +219,8 @@ Usage of webadmin:
         Lock admin account disable login for this web administrator user
   -password string
         Username to act upon
+  -password-file string
+        File to read the password from, keeps it out of the process list and shell history
   -socket string
         Wag instance control socket (default "/tmp/wag.sock")
   -unlockaccount
@@ -276,6 +278,8 @@ Make sure that you have `Webserver.Management.Enabled` set as `true`, then do th
 ```sh
 sudo ./wag webadmin -add -username <your_username> -password <your-password-here>
 ```
+Use `-password-file <path>` instead of `-password` to keep the password out of the process list and shell history.
+
 Then browse to your management listening address and enter your credentials.
 
 The web interface itself cannot add administrative users.
