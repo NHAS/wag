@@ -1,10 +1,56 @@
 name: Go
 on: ["push"]
 
+permissions:
+  contents: read
+
 jobs:
-  test:
+  # Decides whether to run, and which registries/tags to publish to.
+  check:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/unstable' || (github.event.base_ref == 'refs/heads/main' && startsWith(github.ref, 'refs/tags/v')) 
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      dockerhub: ${{ steps.plan.outputs.dockerhub }}
+      ghcr_tag: ${{ steps.plan.outputs.ghcr_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Plan
+        id: plan
+        run: |
+          run=false
+          dockerhub=false
+          ghcr_tag=""
+          case "$GITHUB_REF" in
+            refs/heads/main)
+              run=true
+              ghcr_tag=latest
+              ;;
+            refs/heads/unstable)
+              run=true
+              ghcr_tag=unstable
+              ;;
+            refs/tags/v*)
+              # Production: only version tags whose commit is on main
+              if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+                run=true
+                dockerhub=true
+              fi
+              ;;
+          esac
+          {
+            echo "run=$run"
+            echo "dockerhub=$dockerhub"
+            echo "ghcr_tag=$ghcr_tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "run=$run dockerhub=$dockerhub ghcr_tag=$ghcr_tag"
+
+  test:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,7 +66,7 @@ jobs:
 
       - name: Install build tools
         run: sudo apt install -y gcc make git npm libpam0g-dev
-      
+
       - name: Install NPM tools
         working-directory: adminui/frontend
         run: npm install
@@ -31,82 +77,133 @@ jobs:
       - name: Test with the Go CLI
         run: go test -exec sudo -v ./...
 
-  deploy-dockerhub:
-    runs-on: ubuntu-latest
-    needs: test
-    if: github.ref == 'refs/heads/main' && startsWith(github.ref, 'refs/tags/v')
+  # Build each architecture once, natively, and push the same digest
+  # to every registry the plan allows.
+  build:
+    needs: [check, test]
+    if: needs.check.outputs.dockerhub == 'true' || needs.check.outputs.ghcr_tag != ''
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: true
-
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
       - name: Login to DockerHub
+        if: needs.check.outputs.dockerhub == 'true'
         uses: docker/login-action@v3
         with:
           username: wagvpn
           password: ${{ secrets.DOCKER_ACCESS_TOKEN }}
 
-      - name: Extract tag name
-        id: extract_tag
-        run: echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          tags: |
-            wagvpn/wag:latest
-            wagvpn/wag:${{ steps.extract_tag.outputs.tag }}
-          push: true
-
-  deploy-ghcr:
-    runs-on: ubuntu-latest
-    needs: test
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/unstable'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
       - name: Login to GitHub Container Registry
+        if: needs.check.outputs.ghcr_tag != ''
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=unstable,enable=${{ github.ref == 'refs/heads/unstable' }}
+      - name: Select target registries
+        id: names
+        env:
+          DOCKERHUB: ${{ needs.check.outputs.dockerhub }}
+          GHCR_TAG: ${{ needs.check.outputs.ghcr_tag }}
+        run: |
+          names=()
+          if [ "$DOCKERHUB" = "true" ]; then
+            names+=("docker.io/wagvpn/wag")
+          fi
+          if [ -n "$GHCR_TAG" ]; then
+            names+=("ghcr.io/${GITHUB_REPOSITORY,,}")
+          fi
+          echo "names=$(IFS=,; echo "${names[*]}")" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          push: true
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,"name=${{ steps.names.outputs.names }}",push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only after every architecture succeeded do the real tags get created.
+  merge:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
+        if: needs.check.outputs.dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: wagvpn
+          password: ${{ secrets.DOCKER_ACCESS_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        if: needs.check.outputs.ghcr_tag != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish to DockerHub
+        if: needs.check.outputs.dockerhub == 'true'
+        working-directory: /tmp/digests
+        run: |
+          IMAGE="docker.io/wagvpn/wag"
+          VERSION="${GITHUB_REF#refs/tags/}"
+          docker buildx imagetools create \
+            -t "$IMAGE:latest" \
+            -t "$IMAGE:$VERSION" \
+            $(printf "$IMAGE@sha256:%s " *)
+
+      - name: Publish to GHCR
+        if: needs.check.outputs.ghcr_tag != ''
+        working-directory: /tmp/digests
+        env:
+          GHCR_TAG: ${{ needs.check.outputs.ghcr_tag }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create \
+            -t "$IMAGE:$GHCR_TAG" \
+            $(printf "$IMAGE@sha256:%s " *)
