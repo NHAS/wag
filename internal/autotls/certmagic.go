@@ -416,6 +416,7 @@ func (a *AutoTLS) startAutoRedirector() error {
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      5 * time.Second,
 		IdleTimeout:       5 * time.Second,
+		Handler:           http.HandlerFunc(a.httpRedirectHandler()),
 		BaseContext:       func(listener net.Listener) context.Context { return ctx },
 	}
 
