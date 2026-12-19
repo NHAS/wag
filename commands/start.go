@@ -13,7 +13,6 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/NHAS/wag/adminui"
-	"github.com/NHAS/wag/debug"
 	"github.com/NHAS/wag/internal/autotls"
 	"github.com/NHAS/wag/internal/config"
 	"github.com/NHAS/wag/internal/data"
@@ -287,10 +286,6 @@ func (g *start) Run() error {
 	}()
 
 	log.Info().Str("wag_type", wagType).Str("version", config.Version).Msg("Wag starting, Ctrl + C to stop")
-
-	if config.Values.DevMode {
-		debug.StartPprof()
-	}
 
 	err = <-errorChan
 	cancel <- true
