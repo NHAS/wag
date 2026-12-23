@@ -22,6 +22,8 @@ const (
 	UDP  = 17 // User Datagram
 )
 
+type lookupFunc func(host string) ([]net.IP, error)
+
 type Rule struct {
 	//We may have multiple keys in the instance where a domain with multiple A/AAA records is passed in
 	Key    Key
@@ -29,9 +31,8 @@ type Rule struct {
 }
 
 var (
-	rwLock       sync.RWMutex
-	globalCache  = map[string][]Rule{}
-	lookupIPFunc = net.LookupIP
+	rwLock      sync.RWMutex
+	globalCache = map[string][]Rule{}
 )
 
 func hash(mfa, public, deny []string) string {
@@ -51,10 +52,10 @@ func hash(mfa, public, deny []string) string {
 }
 
 // Build rule takes the input result and errs and returns any new rules/errors appended to those inputs
-func buildRule(lines []string, t PolicyType, result []Rule, errs []error, existingRuleBuckets map[string]int) ([]Rule, []error) {
+func buildRule(lines []string, t PolicyType, result []Rule, errs []error, existingRuleBuckets map[string]int, lookupFunc lookupFunc) ([]Rule, []error) {
 	for _, rule := range lines {
 
-		r, err := parseRule(t, rule)
+		r, err := parseRule(t, rule, lookupFunc)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -76,6 +77,10 @@ func buildRule(lines []string, t PolicyType, result []Rule, errs []error, existi
 }
 
 func ParseRules(mfa, public, deny []string) (result []Rule, errs []error) {
+	return parseRules(mfa, public, deny, net.LookupIP)
+}
+
+func parseRules(mfa, public, deny []string, lookupFunc lookupFunc) (result []Rule, errs []error) {
 
 	// As we parse we may have multiple rules being created at different times for the same ip address
 	// thus we need to look up the 'bucket' for that ip address and add the rules there rather than creating a whole new rule
@@ -92,9 +97,9 @@ func ParseRules(mfa, public, deny []string) (result []Rule, errs []error) {
 	rwLock.RUnlock()
 
 	// Create rules
-	result, errs = buildRule(mfa, MFA, result, errs, existingRuleBuckets)
-	result, errs = buildRule(public, PUBLIC, result, errs, existingRuleBuckets)
-	result, errs = buildRule(deny, DENY, result, errs, existingRuleBuckets)
+	result, errs = buildRule(mfa, MFA, result, errs, existingRuleBuckets, lookupFunc)
+	result, errs = buildRule(public, PUBLIC, result, errs, existingRuleBuckets, lookupFunc)
+	result, errs = buildRule(deny, DENY, result, errs, existingRuleBuckets, lookupFunc)
 
 	// Dont add a cache entry if there was an error parsing
 	if len(errs) == 0 {
@@ -114,7 +119,7 @@ func AclsToRoutes(rules []string) (routes []string, err error) {
 			return nil, errors.New("could not split correct number of rules")
 		}
 
-		keys, err := parseKeys(ruleParts[0])
+		keys, err := parseKeys(ruleParts[0], net.LookupIP)
 		if err != nil {
 			return rules, errors.New("could not parse address " + ruleParts[0] + " err: " + err.Error())
 		}
@@ -133,15 +138,15 @@ func AclsToRoutes(rules []string) (routes []string, err error) {
 	return
 }
 
-func parseRule(restrictionType PolicyType, rule string) (rules []Rule, err error) {
+func parseRule(restrictionType PolicyType, rule string, lookupFunc lookupFunc) (rules []Rule, err error) {
 	ruleParts := strings.Fields(rule)
 	if len(ruleParts) < 1 {
 		return rules, errors.New("could not split correct number of rules")
 	}
 
-	keys, err := parseKeys(ruleParts[0])
+	keys, err := parseKeys(ruleParts[0], lookupFunc)
 	if err != nil {
-		return rules, fmt.Errorf("could not parse keys from address %s: %w", ruleParts[0], err)
+		return rules, fmt.Errorf("could not parse keys from address %q: %w", ruleParts[0], err)
 	}
 
 	rules = make([]Rule, 0, len(keys))
@@ -172,19 +177,29 @@ func parseRule(restrictionType PolicyType, rule string) (rules []Rule, err error
 	}
 
 	for i := range keys {
+
+		// When we parse a rule, this will be associated with an address bucket
+		// so we're bunching rules together
+		// if we keep one backing array, for two addresses, any change to one of those addresses
+		// invisibly makes its way to the second address, leaving to a broken state
+		// thus make them their own buckets
+		// this happens in multi-address DNS entries
+		p := make([]Policy, len(policy))
+		copy(p, policy)
+
 		rules = append(rules, Rule{
 			Key:    keys[i],
-			Values: policy,
+			Values: p,
 		})
 	}
 
 	return
 }
 
-func parseKeys(address string) (keys []Key, err error) {
+func parseKeys(address string, lookupFunc lookupFunc) (keys []Key, err error) {
 	var resultingAddresses []net.IPNet
 
-	resultingAddresses, err = ParseAddress(address)
+	resultingAddresses, err = parseAddress(address, lookupFunc)
 	if err != nil {
 		return nil, err
 	}
@@ -335,8 +350,7 @@ var (
 	dnsCache = map[string]cacheEntry{}
 )
 
-func ParseAddress(address string) (resultAddresses []net.IPNet, err error) {
-
+func parseAddress(address string, lookupIPFunc lookupFunc) (resultAddresses []net.IPNet, err error) {
 	address = strings.TrimSpace(address)
 	addr, err := netip.ParseAddr(address)
 	if err != nil {
@@ -404,4 +418,8 @@ func ParseAddress(address string) (resultAddresses []net.IPNet, err error) {
 	return []net.IPNet{
 		resultIP,
 	}, nil
+}
+
+func ParseAddress(address string) (resultAddresses []net.IPNet, err error) {
+	return parseAddress(address, net.LookupIP)
 }
