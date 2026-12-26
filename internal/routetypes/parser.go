@@ -25,7 +25,6 @@ const (
 type lookupFunc func(host string) ([]net.IP, error)
 
 type Rule struct {
-	//We may have multiple keys in the instance where a domain with multiple A/AAA records is passed in
 	Key    Key
 	Values []Policy
 }
