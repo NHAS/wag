@@ -40,6 +40,70 @@ func checkPolicy(reality Policy, expectedValue Policy) error {
 	return nil
 }
 
+func TestPublicPolicyLeaksToAnotherAddress(t *testing.T) {
+
+	rules, errs := parseRules(
+		[]string{"mfa.example 443/tcp 8443/tcp 9443/tcp"}, // mfa
+		[]string{"10.10.0.1 80/tcp", "10.10.0.2 22/tcp"},  // public
+		nil, // deny
+		func(string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("10.10.0.1"), net.ParseIP("10.10.0.2")}, nil
+		},
+	)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	for _, rule := range rules {
+		if rule.Key.String() != "10.10.0.1/32" {
+			continue
+		}
+		for _, policy := range rule.Values {
+			t.Logf("10.10.0.1: %s", policy.String())
+			if policy.Is(PUBLIC) && policy.Proto == TCP && policy.LowerPort == 22 {
+				t.Fatal("PUBLIC TCP22 intended only for 10.10.0.2 leaked onto 10.10.0.1")
+				return
+			}
+		}
+	}
+}
+
+func TestExplicitDenyDisappears(t *testing.T) {
+
+	rules, errs := parseRules(
+		nil, // mfa
+		[]string{"allow.example 1-65535/tcp 53/udp icmp"}, // public
+		[]string{"10.20.0.1 22/tcp", "10.20.0.2 80/tcp"},  // deny
+		func(string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("10.20.0.1"), net.ParseIP("10.20.0.2")}, nil
+		},
+	)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	for _, rule := range rules {
+		if rule.Key.String() != "10.20.0.1/32" {
+			continue
+		}
+		broadAllow, denied22, denied80 := false, false, false
+		for _, policy := range rule.Values {
+			t.Logf("10.20.0.1: %s", policy.String())
+			if policy.Is(PUBLIC) && policy.Proto == TCP && policy.Is(RANGE) && policy.LowerPort == 1 && policy.UpperPort == 65535 {
+				broadAllow = true
+			}
+			if policy.Is(DENY) && policy.Proto == TCP && policy.LowerPort == 22 {
+				denied22 = true
+			}
+			if policy.Is(DENY) && policy.Proto == TCP && policy.LowerPort == 80 {
+				denied80 = true
+			}
+		}
+		if broadAllow && !denied22 && denied80 {
+			t.Fatal("TCP22 deny overwritten by other IP's TCP80 deny, leaving TCP22 publicly allowed")
+			return
+		}
+	}
+}
+
 func TestIPv6Any(t *testing.T) {
 	//https://github.com/NHAS/wag/issues/184
 	/*
@@ -79,7 +143,7 @@ func TestParseEasyRules(t *testing.T) {
 		LowerPort:  ANY,
 	}
 
-	br, err := parseRule(0, "1.1.1.1")
+	br, err := parseRule(0, "1.1.1.1", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse 1.1.1.1", err)
 	}
@@ -96,7 +160,7 @@ func TestParseEasyRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	br, err = parseRule(0, "1.1.1.1/32")
+	br, err = parseRule(0, "1.1.1.1/32", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse 1.1.1.1/32", err)
 	}
@@ -137,7 +201,7 @@ func TestAclToRoute(t *testing.T) {
 }
 
 func TestParseSimpleSingles(t *testing.T) {
-	br, err := parseRule(0, "1.2.1.2 43/tcp 23/udp icmp 55/any")
+	br, err := parseRule(0, "1.2.1.2 43/tcp 23/udp icmp 55/any", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse 1.2.1.2", err)
 	}
@@ -209,7 +273,7 @@ func TestParseSimpleSingles(t *testing.T) {
 }
 
 func TestParsePortRange(t *testing.T) {
-	br, err := parseRule(0, "1.3.1.3 43-100/tcp")
+	br, err := parseRule(0, "1.3.1.3 43-100/tcp", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse 1.3.1.3", err)
 	}
@@ -242,7 +306,7 @@ func TestParsePortRange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	br, err = parseRule(0, "1.4.1.4 43-100/any 55/tcp 66/udp")
+	br, err = parseRule(0, "1.4.1.4 43-100/any 55/tcp 66/udp", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse 1.4.1.4", err)
 	}
@@ -290,44 +354,48 @@ func TestParsePortRange(t *testing.T) {
 }
 
 func TestParseDomainRules(t *testing.T) {
-	_, err := parseRule(0, "google.com 443/tcp")
+	_, err := parseRule(0, "google.com 443/tcp", net.LookupIP)
 	if err != nil {
 		t.Fatal("failed to parse google.com", err)
 	}
 }
 
 func TestParseMalformed(t *testing.T) {
-	_, err := parseRule(0, "")
+
+	parseRuleNormal := func(restrictionType PolicyType, rule string) (rules []Rule, err error) {
+		return parseRule(restrictionType, rule, net.LookupIP)
+	}
+	_, err := parseRuleNormal(0, "")
 	if err == nil {
 		t.Fatal("should fail to parse empty")
 	}
 
-	_, err = parseRule(0, "a")
+	_, err = parseRuleNormal(0, "a")
 	if err == nil {
 		t.Fatal("should fail to parse invalid ipv4 address")
 	}
 
-	_, err = parseRule(0, "1.1.1.1 400")
+	_, err = parseRuleNormal(0, "1.1.1.1 400")
 	if err == nil {
 		t.Fatal("should fail to parse port without service")
 	}
 
-	_, err = parseRule(0, "1.1.1.1 400-100/tcp")
+	_, err = parseRuleNormal(0, "1.1.1.1 400-100/tcp")
 	if err == nil {
 		t.Fatal("should fail to lower port greater than upper port")
 	}
 
-	_, err = parseRule(0, "1.1.1.1 a-2/tcp")
+	_, err = parseRuleNormal(0, "1.1.1.1 a-2/tcp")
 	if err == nil {
 		t.Fatal("should fail to parse non-numeric upper and lower bounds ports")
 	}
 
-	_, err = parseRule(0, "1.1.1.1 1-b/tcp")
+	_, err = parseRuleNormal(0, "1.1.1.1 1-b/tcp")
 	if err == nil {
 		t.Fatal("should fail to parse non-numeric upper and lower bounds ports")
 	}
 
-	_, err = parseRule(0, "1.1.1.1 122/igmp")
+	_, err = parseRuleNormal(0, "1.1.1.1 122/igmp")
 	if err == nil {
 		t.Fatal("should fail with unknown service type")
 	}
@@ -425,17 +493,16 @@ func TestMultiRecordLeak(t *testing.T) {
 		ipB = "10.10.0.2"
 	)
 
-	lookupIPFunc = func(_ string) ([]net.IP, error) {
-		return []net.IP{
-			net.ParseIP(ipA),
-			net.ParseIP(ipB),
-		}, nil
-	}
-
 	mfaRules := []string{"dummy.domain.example 443/tcp"}
 	publicRule := []string{ipB + " 80/tcp"}
 
-	result, err := ParseRules(mfaRules, publicRule, []string{})
+	result, err := parseRules(mfaRules, publicRule, []string{},
+		func(_ string) ([]net.IP, error) {
+			return []net.IP{
+				net.ParseIP(ipA),
+				net.ParseIP(ipB),
+			}, nil
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
